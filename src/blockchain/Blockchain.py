@@ -1,48 +1,104 @@
+import asyncio
 import json
-
-from datetime import datetime 
+import math
+import random
 from hashlib import sha256
+from time import time
 
-class Blockchain:
+import structlog
+
+logger = structlog.getLogger("blockchain")
+
+
+class Blockchain(object):
     def __init__(self):
         self.chain = []
         self.pending_transactions = []
+        self.target = "0000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
 
-        # create the genesis block
-        self.new_block()
+        logger.info("Creating genesis block")
+        self.chain.append(self.new_block())
 
-    def new_block(self, previous_hash=None):
-        block = {
-            "index": len(self.chain),
-            "timestamp": datetime.now().isoformat(),
-            "transactions": self.pending_transactions,
-            "previous_hash": previous_hash
-        }
+    def new_block(self):
+        block = self.create_block(
+            height=len(self.chain),
+            transactions=self.pending_transactions,
+            previous_hash=self.last_block["hash"] if self.last_block else None,
+            nonce=format(random.getrandbits(64), "x"),
+            target=self.target,
+            timestamp=time(),
+        )
 
-        block_hash = self.hash(block)
-        block["hash"] = block_hash
         self.pending_transactions = []
-        self.chain.append(block)
 
-        print(f"Created block {block['index']}")
         return block
 
+    @staticmethod
+    def create_block(
+        height, transactions, previous_hash, nonce, target, timestamp=None
+    ):
+        block = {
+            "height": height,
+            "transactions": transactions,
+            "previous_hash": previous_hash,
+            "nonce": nonce,
+            "target": target,
+            "timestamp": timestamp or time(),
+        }
 
-    def data(self):
-        pass
+        block_string = json.dumps(block, sort_keys=True).encode()
+        block["hash"] = sha256(block_string).hexdigest()
+        return block
 
     @staticmethod
     def hash(block):
         block_string = json.dumps(block, sort_keys=True).encode()
         return sha256(block_string).hexdigest()
 
-
+    @property
     def last_block(self):
         return self.chain[-1] if self.chain else None
-    
-    def new_transaction(self, sender, recipient, amount):
-        self.pending_transactions.append({
-            "sender": sender,
-            "recipient": recipient,
-            "amount": amount
-        })
+
+    def valid_block(self, block):
+        return block["hash"] < self.target
+
+    def add_block(self, block):
+        self.chain.append(block)
+
+    def recalculate_target(self, block_index):
+        """
+        Returns the number we need to get below to mine a block
+        """
+        if block_index % 10 == 0:
+            expected_timespan = 10 * 10
+
+            actual_timespan = self.chain[-1]["timestamp"] - self.chain[-10]["timestamp"]
+
+            ratio = actual_timespan / expected_timespan
+
+            ratio = max(0.25, ratio)
+            ratio = min(4.00, ratio)
+
+            new_target = int(self.target, 16) * ratio
+
+            self.target = format(math.floor(new_target), "x").zfill(64)
+            logger.info(f"Calculated new mining target: {self.target}")
+
+        return self.target
+
+    async def get_blocks_after_timestamp(self, timestamp):
+        for index, block in enumerate(self.chain):
+            if timestamp < block["timestamp"]:
+                return self.chain[index:]
+
+    async def mine_new_block(self):
+        self.recalculate_target(self.last_block["height"] + 1)
+        while True:
+            new_block = self.new_block()
+            if self.valid_block(new_block):
+                break
+
+            await asyncio.sleep(0)
+
+        self.chain.append(new_block)
+        logger.info("Found a new block: ", new_block)
